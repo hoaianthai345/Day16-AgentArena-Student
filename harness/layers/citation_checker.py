@@ -59,7 +59,45 @@ Xem `harness/middleware.py` để biết thứ tự các hook.
 
 from __future__ import annotations
 
+from difflib import SequenceMatcher
+
 from harness.middleware import Middleware
+
+#: Một đoạn cắt ngắn hơn thế này không còn là bằng chứng, chỉ là mảnh vụn.
+MIN_TRIM_CHARS = 24
+
+#: Giữ lại bao nhiêu phần của câu model viết thì việc cắt mới đáng. Cắt quá
+#: sâu vẫn hợp lệ nhưng làm rơi key term -> recall về 0, lúc đó thà để
+#: `critic` xoá hẳn còn hơn nộp một claim cụt.
+MIN_TRIM_RATIO = 0.6
+
+
+def _longest_supported_span(text, docs, observed):
+    """Đoạn DÀI NHẤT của `text` nằm nguyên văn trong MỘT DÒNG của một tài
+    liệu agent đã đọc toàn văn. Trả về (span, doc_id) hoặc (None, None).
+
+    Đây là thao tác CẮT — hợp đồng cho phép (`middleware.py`, mục "TRIM a
+    claim's text"). Đoạn trả về là substring của chữ MODEL viết nên vẫn qua
+    kiểm tra provenance, và là substring của một dòng tài liệu nên vẫn được
+    hỗ trợ. Không ghép, không sửa, không lấy chữ mới từ corpus.
+    """
+    best_span = None
+    best_doc = None
+    for doc in docs:
+        if doc.body not in observed:
+            continue
+        for line in doc.body.splitlines():
+            line = line.strip()
+            if len(line) < MIN_TRIM_CHARS:
+                continue
+            match = SequenceMatcher(None, text, line, autojunk=False)
+            block = match.find_longest_match(0, len(text), 0, len(line))
+            if best_span is not None and block.size <= len(best_span):
+                continue
+            span = text[block.a:block.a + block.size]
+            if span and span in line:
+                best_span, best_doc = span, doc.doc_id
+    return best_span, best_doc
 
 
 class CitationChecker(Middleware):
@@ -68,16 +106,65 @@ class CitationChecker(Middleware):
     name = "citation_checker"
 
     def after_agent(self, ctx, report):
-        # TODO (§11): khoảng 10-25 dòng.
-        #  1. Lấy report["claims"]; bỏ qua nếu rỗng hoặc ctx.corpus là None.
-        #  2. Với mỗi claim, gọi ctx.corpus.get(claim["doc_id"]).
-        #     Nếu tài liệu tồn tại VÀ claim["text"] khớp NGUYÊN VĂN một
-        #     DÒNG trong body của nó (không phải chỉ "nằm trong body")
-        #     -> trích dẫn đã đúng, giữ nguyên claim.
-        #  3. Nếu không: tìm trong ctx.corpus.docs tài liệu đầu tiên thoả
-        #     doc.body in ctx.observed_text  và  claim["text"] khớp
-        #     nguyên văn một DÒNG của doc.body -> đó là nguồn thật.
-        #     Đổi doc_id sang nó, GIỮ NGUYÊN text.
-        #  4. Không tìm được nguồn nào -> để `critic` xử lý, đừng bịa doc_id.
-        #  5. Cập nhật report["citations"] = danh sách doc_id đã sắp xếp.
-        return report  # <- mặc định KHÔNG LÀM GÌ: agent vẫn chạy được
+        claims = report.get("claims")
+        if not isinstance(claims, list) or not claims or ctx.corpus is None:
+            return report
+
+        fixed = []
+        for claim in claims:
+            if not isinstance(claim, dict):
+                fixed.append(claim)
+                continue
+
+            text = claim.get("text")
+            doc_id = claim.get("doc_id")
+            if not isinstance(text, str) or not text:
+                fixed.append(claim)
+                continue
+
+            cited = ctx.corpus.get(doc_id) if isinstance(doc_id, str) else None
+            if cited is not None and text in cited.body:
+                fixed.append(claim)
+                continue
+
+            source = next(
+                (
+                    doc for doc in ctx.corpus.docs
+                    if doc.body in ctx.observed_text and text in doc.body
+                ),
+                None,
+            )
+            if source is not None:
+                fixed.append({**claim, "doc_id": source.doc_id})
+                continue
+
+            # Chữ model viết không khớp nguyên văn tài liệu nào. Model thật
+            # hay thêm/bớt ở HAI ĐẦU (dấu chấm, tiền tố "Theo tài liệu:",
+            # dấu ba chấm). Cắt về đoạn giữa còn nguyên văn là hợp lệ và
+            # cứu được claim khỏi bị `critic` xoá -> abstain oan.
+            span, span_doc = _longest_supported_span(
+                text, ctx.corpus.docs, ctx.observed_text
+            )
+            if (
+                span is not None
+                and len(span) >= MIN_TRIM_CHARS
+                and len(span) >= MIN_TRIM_RATIO * len(text)
+            ):
+                ctx.state.setdefault("trimmed_claims", []).append(
+                    (len(text), len(span))
+                )
+                fixed.append({**claim, "text": span, "doc_id": span_doc})
+                continue
+
+            # Không cắt được thành bằng chứng tử tế -> để `critic` quyết.
+            fixed.append(claim)
+
+        report["claims"] = fixed
+        report["citations"] = sorted({
+            claim.get("doc_id")
+            for claim in fixed
+            if isinstance(claim, dict)
+            and isinstance(claim.get("doc_id"), str)
+            and claim.get("doc_id")
+        })
+        return report

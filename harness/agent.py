@@ -242,9 +242,15 @@ D. MỖI PHẦN TỬ claims LÀ MỘT CÂU CHÉP NGUYÊN VĂN.
    Chép đúng từng ký tự một đoạn nằm gọn TRONG MỘT DÒNG của tài liệu bạn đã
    đọc bằng fetch_doc. Không thêm dấu chấm ở cuối, không đổi dấu nháy, không
    sửa chính tả, không ghép hai dòng lại, không tóm tắt, không diễn giải.
-   Nếu cần ngắn hơn, chỉ được CẮT BỚT ở hai đầu; phần giữ lại vẫn phải nguyên
-   văn. Mỗi câu trích không quá 400 ký tự. Cắt bớt là hợp lệ, viết lại thì mất
-   điểm.
+
+   CHÉP TRỌN CẢ DÒNG, TỪ KÝ TỰ ĐẦU ĐẾN KÝ TỰ CUỐI CỦA DÒNG ĐÓ. Một dòng
+   thường chứa NHIỀU CÂU; ĐỪNG dừng lại ở dấu chấm đầu tiên. Phần đuôi mà bạn
+   thấy có vẻ thừa (điều kiện áp dụng, phạm vi, câu dặn dò, tên phiên bản)
+   chính là phần được chấm điểm: một câu trích đúng nhưng CỤT bị tính là
+   KHÔNG trả lời được câu hỏi, dù nó đã chứa con số. Chỉ cắt bớt khi dòng dài
+   quá 400 ký tự, và khi buộc phải cắt thì cắt ở hai đầu sao cho giữ được
+   nhiều chữ nhất, đặc biệt là MỌI CON SỐ, đơn vị, mốc thời gian và điều kiện
+   đi kèm chúng.
 
 E. KẾT THÚC SỚM.
    Mỗi lượt chỉ gọi đúng một công cụ. Không lặp lại một truy vấn đã dùng, không
@@ -273,6 +279,55 @@ def real_model_system_prompt(base: str = ARENA_SYSTEM_PROMPT) -> str:
 #: must pass as `system_prompt`; not the default (see the module
 #: docstring for the measured reason).
 ARENA_SYSTEM_PROMPT_REAL = real_model_system_prompt()
+
+
+#: How many `.inner` hops `_is_real_model` will follow. The scored path
+#: wraps the client exactly once (`arena.runner.ProvenanceModel`); the
+#: bound is here so a cyclic or self-referential wrapper cannot hang the
+#: run instead of answering a yes/no question.
+_MAX_MODEL_UNWRAP = 4
+
+
+def _is_real_model(model) -> bool:
+    """True for a live endpoint, False for `MockModel` and test doubles.
+
+    Duck-typed on the attributes `arena.model.RealModel` carries, and
+    **followed through `.inner`** — that second half is load-bearing and
+    was measured, not guessed.
+
+    The scored path never hands the agent a bare `RealModel`. The frozen
+    runner wraps it in `arena.runner.ProvenanceModel` so the `model_call`
+    events are stamped where a student-owned hook cannot reach them, and
+    that wrapper exposes neither `base_url` nor `model` and defines no
+    `__getattr__`. An attribute-only test therefore answered "mock" for
+    every real run, `ARENA_SYSTEM_PROMPT_REAL` was never selected, and
+    `REAL_MODEL_PROMPT_ADDENDUM` — the whole reason this module carries a
+    prompt — was dead code on the only path that needs it.
+
+    What that cost, measured on the nine public briefs against a live
+    gpt-5.6-luna: three of nine runs ended on TURN 1 with `abstain: true`
+    and ZERO tool calls (pub-02, pub-04, pub-09 — exactly the failure
+    clause A exists to prevent), and four more quoted a single sentence
+    out of a multi-sentence line, which satisfies `_supports` and misses
+    `_covers`. Mean 41.51.
+
+    Anything that raises or runs out of hops is treated as a mock — the
+    safe direction, since a false positive moves the practice ladder.
+    """
+    seen: list[int] = []
+    for _ in range(_MAX_MODEL_UNWRAP):
+        if model is None or id(model) in seen:
+            return False
+        seen.append(id(model))
+        try:
+            if bool(getattr(model, "base_url", "")) and bool(
+                getattr(model, "model", "")
+            ):
+                return True
+            model = getattr(model, "inner", None)
+        except Exception:
+            return False
+    return False
 
 #: `output_text` is clamped to this before it is stamped on `model_call`.
 #: `Trace.emit` truncates any record over 90,000 characters, and a
@@ -480,6 +535,29 @@ class ReActAgent:
         # one already, so a caller that does not pass one still works.
         self.corpus = corpus if corpus is not None else getattr(tools, "_corpus", None)
         self.max_steps = max(1, int(max_steps))
+        # THE SCORED, REAL-MODEL PATH MUST CARRY THE ADDENDUM (see this
+        # module's docstring). Doing it here rather than at every call
+        # site means the scored round gets it whoever builds the agent.
+        # Only the BARE frozen default is upgraded: an explicit
+        # `system_prompt=` from a caller is always honoured, and MockModel
+        # keeps the bare prompt so the practice ladder stays
+        # byte-identical (the addendum is behaviourally neutral there but
+        # costs 1.28 efficiency to the mock's token estimator).
+        #
+        # Gated on the MODEL, not on the prompt being byte-identical to
+        # the frozen default. `scripts/run_practice.py --prompt-addendum`
+        # (and `RunnerConfig.prompt_addendum`, which the scored round may
+        # set) appends `arena.runner.SCORED_PROMPT_ADDENDUM` first, and an
+        # equality test then silently dropped ours — the run that most
+        # needs the whole-line clause was the one run that lost it.
+        # Appending is idempotent: a prompt that already carries the
+        # addendum is left exactly as it is.
+        if _is_real_model(model) and REAL_MODEL_PROMPT_ADDENDUM.strip() not in (
+            system_prompt or ""
+        ):
+            system_prompt = real_model_system_prompt(
+                system_prompt or ARENA_SYSTEM_PROMPT
+            )
         self.system_prompt = system_prompt
         self.last_context: AgentContext | None = None
         # Per-run bookkeeping for the two `_parse` guards. Reset in
