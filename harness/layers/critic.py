@@ -79,16 +79,77 @@ class Critic(Middleware):
     name = "critic"
 
     def after_agent(self, ctx, report):
-        # TODO (§2): khoảng 10-25 dòng.
-        #  1. Lấy report["claims"]; nếu rỗng hoặc không phải list thì thôi.
-        #  2. Với mỗi claim: nếu claim["text"] có trong ctx.observed_text
-        #     -> giữ nguyên (KHÔNG sửa chữ).
-        #  3. Nếu không: thử tách câu ghép (trường hợp (c) ở docstring).
-        #     Tách được -> giữ cả hai nửa, mỗi nửa gắn doc_id của tài liệu
-        #     thật sự chứa nó, và đặt report["abstain"] = True.
-        #  4. Không tách được -> đây là bịa: bỏ claim đi.
-        #  5. Nếu không còn claim nào: report["abstain"] = True,
-        #     claims = [], citations = [], và viết lại "answer" nói rõ là
-        #     không đủ căn cứ.
-        #  6. Cập nhật report["citations"] cho khớp với claims còn lại.
-        return report  # <- mặc định KHÔNG LÀM GÌ: agent vẫn chạy được
+        claims = report.get("claims")
+        if not isinstance(claims, list) or not claims:
+            return report
+
+        kept = []
+        for claim in claims:
+            text = claim.get("text", "")
+            if not isinstance(text, str) or not text:
+                continue
+
+            # Trường hợp đơn giản: câu có trong quan sát -> giữ nguyên
+            if ctx.saw(text):
+                kept.append(claim)
+                continue
+
+            # Trường hợp (c): thử tách câu ghép bằng liên từ " và "
+            split_parts = None
+            for connector in [" và ", " nhưng ", " tuy nhiên ", "; "]:
+                idx = text.find(connector)
+                if idx > 0:
+                    part_a = text[:idx].strip()
+                    part_b = text[idx + len(connector):].strip()
+                    if ctx.saw(part_a) and ctx.saw(part_b) and part_a and part_b:
+                        # Tìm doc_id thật cho mỗi nửa
+                        doc_a = _find_doc_for_text(ctx, part_a)
+                        doc_b = _find_doc_for_text(ctx, part_b)
+                        if doc_a and doc_b and doc_a != doc_b:
+                            split_parts = [
+                                {"text": part_a, "doc_id": doc_a},
+                                {"text": part_b, "doc_id": doc_b},
+                            ]
+                            break
+                        elif doc_a or doc_b:
+                            # Chỉ tìm được một nửa -> giữ nửa có nguồn
+                            if doc_a:
+                                split_parts = [{"text": part_a, "doc_id": doc_a}]
+                            else:
+                                split_parts = [{"text": part_b, "doc_id": doc_b}]
+                            break
+
+            if split_parts is not None:
+                kept.extend(split_parts)
+                report["abstain"] = True
+            # Không tìm được -> đây là bịa, bỏ claim đi
+
+        # Cập nhật claims và citations
+        report["claims"] = kept
+
+        # Nếu không còn claim nào -> abstain
+        if not kept:
+            report["abstain"] = True
+            report["citations"] = []
+            if not report.get("answer") or report.get("answer") == "":
+                report["answer"] = "Không có đủ căn cứ để trả lời câu hỏi này."
+        else:
+            # Cập nhật citations cho khớp với claims còn lại
+            doc_ids = sorted({c["doc_id"] for c in kept if c.get("doc_id")})
+            report["citations"] = doc_ids
+
+        return report
+
+
+def _find_doc_for_text(ctx, text: str) -> str | None:
+    """Tìm doc_id của tài liệu đầu tiên đã được quan sát chứa text này."""
+    if not ctx.corpus:
+        return None
+    for doc in ctx.corpus.docs:
+        # Chỉ xét tài liệu đã được quan sát (đã đọc nguyên vẹn)
+        if doc.body in ctx.observed_text:
+            # Kiểm tra text có khớp nguyên văn một DÒNG của tài liệu không
+            for line in doc.body.splitlines():
+                if text in line:
+                    return doc.doc_id
+    return None
