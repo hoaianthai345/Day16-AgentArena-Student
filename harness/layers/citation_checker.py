@@ -62,22 +62,60 @@ from __future__ import annotations
 from harness.middleware import Middleware
 
 
+def _text_matches_a_line(text: str, body: str) -> bool:
+    """Kiểm tra text có khớp nguyên văn một DÒNG trong body không.
+    
+    Scorer chỉ nhận trích dẫn khớp nguyên văn MỘT DÒNG, không phải toàn bộ body.
+    """
+    if not text or not body:
+        return False
+    for line in body.splitlines():
+        if text in line:
+            return True
+    return False
+
+
 class CitationChecker(Middleware):
     """Trỏ mỗi claim về đúng tài liệu thật sự chứa câu đó."""
 
     name = "citation_checker"
 
     def after_agent(self, ctx, report):
-        # TODO (§11): khoảng 10-25 dòng.
-        #  1. Lấy report["claims"]; bỏ qua nếu rỗng hoặc ctx.corpus là None.
-        #  2. Với mỗi claim, gọi ctx.corpus.get(claim["doc_id"]).
-        #     Nếu tài liệu tồn tại VÀ claim["text"] khớp NGUYÊN VĂN một
-        #     DÒNG trong body của nó (không phải chỉ "nằm trong body")
-        #     -> trích dẫn đã đúng, giữ nguyên claim.
-        #  3. Nếu không: tìm trong ctx.corpus.docs tài liệu đầu tiên thoả
-        #     doc.body in ctx.observed_text  và  claim["text"] khớp
-        #     nguyên văn một DÒNG của doc.body -> đó là nguồn thật.
-        #     Đổi doc_id sang nó, GIỮ NGUYÊN text.
-        #  4. Không tìm được nguồn nào -> để `critic` xử lý, đừng bịa doc_id.
-        #  5. Cập nhật report["citations"] = danh sách doc_id đã sắp xếp.
-        return report  # <- mặc định KHÔNG LÀM GÌ: agent vẫn chạy được
+        claims = report.get("claims")
+        if not isinstance(claims, list) or not claims:
+            return report
+        if ctx.corpus is None:
+            return report
+
+        for claim in claims:
+            text = claim.get("text", "")
+            if not isinstance(text, str) or not text:
+                continue
+
+            # Bước 2: Kiểm tra doc_id hiện tại có đúng không
+            current_doc_id = claim.get("doc_id", "")
+            current_doc = ctx.corpus.get(current_doc_id)
+            if current_doc is not None and _text_matches_a_line(text, current_doc.body):
+                # Trích dẫn đã đúng, giữ nguyên
+                continue
+
+            # Bước 3: Tìm tài liệu đúng trong các tài liệu đã quan sát
+            # CHỈ xét tài liệu đã được quan sát nguyên vẹn (doc.body in ctx.observed_text)
+            found_doc_id = None
+            for doc in ctx.corpus.docs:
+                if doc.body not in ctx.observed_text:
+                    continue  # Bỏ qua tài liệu chưa được đọc nguyên vẹn
+                if _text_matches_a_line(text, doc.body):
+                    found_doc_id = doc.doc_id
+                    break
+
+            if found_doc_id is not None:
+                # Đổi doc_id, GIỮ NGUYÊN text
+                claim["doc_id"] = found_doc_id
+            # Nếu không tìm được -> để `critic` xử lý, đừng bịa doc_id
+
+        # Bước 5: Cập nhật citations = danh sách doc_id đã sắp xếp
+        doc_ids = sorted({c["doc_id"] for c in claims if c.get("doc_id")})
+        report["citations"] = doc_ids
+
+        return report
