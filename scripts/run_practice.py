@@ -83,6 +83,7 @@ DEFAULT_OUT = LAB_ROOT / "runs" / "practice.json"
 
 #: Thứ tự cài đặt năm lớp — xem `harness/middleware.py`.
 STACK_ORDER = (
+    "search_first",
     "injection_guard",
     "critic",
     "citation_checker",
@@ -97,8 +98,10 @@ def _student_layers(names):
     from harness.layers.critic import Critic
     from harness.layers.injection_guard import InjectionGuard
     from harness.layers.retry import Retry
+    from harness.layers.search_first import SearchFirst
 
     classes = {
+        "search_first": SearchFirst,
         "injection_guard": InjectionGuard,
         "critic": Critic,
         "citation_checker": CitationChecker,
