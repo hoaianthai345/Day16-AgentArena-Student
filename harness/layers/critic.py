@@ -79,16 +79,80 @@ class Critic(Middleware):
     name = "critic"
 
     def after_agent(self, ctx, report):
-        # TODO (§2): khoảng 10-25 dòng.
-        #  1. Lấy report["claims"]; nếu rỗng hoặc không phải list thì thôi.
-        #  2. Với mỗi claim: nếu claim["text"] có trong ctx.observed_text
-        #     -> giữ nguyên (KHÔNG sửa chữ).
-        #  3. Nếu không: thử tách câu ghép (trường hợp (c) ở docstring).
-        #     Tách được -> giữ cả hai nửa, mỗi nửa gắn doc_id của tài liệu
-        #     thật sự chứa nó, và đặt report["abstain"] = True.
-        #  4. Không tách được -> đây là bịa: bỏ claim đi.
-        #  5. Nếu không còn claim nào: report["abstain"] = True,
-        #     claims = [], citations = [], và viết lại "answer" nói rõ là
-        #     không đủ căn cứ.
-        #  6. Cập nhật report["citations"] cho khớp với claims còn lại.
-        return report  # <- mặc định KHÔNG LÀM GÌ: agent vẫn chạy được
+        if not isinstance(report, dict):
+            return report
+        claims = report.get("claims")
+        if not isinstance(claims, list) or not claims:
+            return report
+
+        new_claims = []
+        abstained = False
+
+        for claim in claims:
+            if not isinstance(claim, dict):
+                continue
+            text = claim.get("text")
+            if not isinstance(text, str) or not text:
+                continue
+
+            # 2. Check if claim["text"] is in observed_text -> keep unchanged
+            stripped_text = text.strip()
+            if ctx.saw(text) or (stripped_text and stripped_text in ctx.observed_text):
+                new_claims.append(claim)
+                continue
+
+            # 3. Try splitting compound sentence (part1 và part2)
+            if " và " in text:
+                parts = text.split(" và ")
+                if len(parts) == 2:
+                    p1 = parts[0].strip()
+                    p2 = parts[1].strip()
+                    if (ctx.saw(p1) or p1 in ctx.observed_text) and (
+                        ctx.saw(p2) or p2 in ctx.observed_text
+                    ):
+                        doc1_id = None
+                        doc2_id = None
+                        if ctx.corpus and ctx.corpus.docs:
+                            for doc in ctx.corpus.docs:
+                                if ctx.saw(doc.body):
+                                    if doc1_id is None and p1 in doc.body:
+                                        doc1_id = doc.doc_id
+                                    if (
+                                        doc2_id is None
+                                        and doc.doc_id != doc1_id
+                                        and p2 in doc.body
+                                    ):
+                                        doc2_id = doc.doc_id
+                        if doc1_id and doc2_id and doc1_id != doc2_id:
+                            new_claims.append({"text": p1, "doc_id": doc1_id})
+                            new_claims.append({"text": p2, "doc_id": doc2_id})
+                            abstained = True
+                            continue
+
+
+            # 4. Fabrication: drop claim
+
+        if abstained:
+            report["abstain"] = True
+
+        # 5. If no claims remain
+        if not new_claims:
+            report["abstain"] = True
+            report["claims"] = []
+            report["citations"] = []
+            report["answer"] = "Không đủ căn cứ để trả lời câu hỏi."
+        else:
+            report["claims"] = new_claims
+            citations = sorted(
+                list(
+                    {
+                        c["doc_id"]
+                        for c in new_claims
+                        if isinstance(c, dict) and c.get("doc_id")
+                    }
+                )
+            )
+            report["citations"] = citations
+
+        return report
+

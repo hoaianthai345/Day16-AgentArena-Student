@@ -238,13 +238,14 @@ C. NỘI DUNG ĐỐI TƯỢNG JSON — MÔ TẢ BẰNG LỜI, KHÔNG CÓ MẪU �
    tự bịa mã, không rút gọn thành doc-4.
    Tuyệt đối không chép lại phần mô tả định dạng này vào câu trả lời.
 
-D. MỖI PHẦN TỬ claims LÀ MỘT CÂU CHÉP NGUYÊN VĂN.
-   Chép đúng từng ký tự một đoạn nằm gọn TRONG MỘT DÒNG của tài liệu bạn đã
-   đọc bằng fetch_doc. Không thêm dấu chấm ở cuối, không đổi dấu nháy, không
-   sửa chính tả, không ghép hai dòng lại, không tóm tắt, không diễn giải.
-   Nếu cần ngắn hơn, chỉ được CẮT BỚT ở hai đầu; phần giữ lại vẫn phải nguyên
-   văn. Mỗi câu trích không quá 400 ký tự. Cắt bớt là hợp lệ, viết lại thì mất
-   điểm.
+D. MỖI PHẦN TỬ claims LÀ MỘT DÒNG VĂN BẢN NGUYÊN VĂN (FULL LINE TỚI DẤU XUỐNG DÒNG \n).
+   Chép trọn vẹn từng ký tự CẢ DÒNG chứa thông tin (từ ký tự đầu tiên của dòng đến tận ký tự cuối cùng trước khi xuống dòng \n, bao gồm tất cả các vế, thời gian, con số, phạm vi nội thành/liên tỉnh và câu điều kiện phụ trên dòng đó).
+   Nếu tài liệu chứa nhiều dòng có thông tin liên quan đến câu hỏi, hãy đưa ĐỦ TẤT CẢ các dòng đó vào mảng claims (mỗi dòng là một phần tử, tối đa 4 phần tử).
+   Tuyệt đối KHÔNG ngắt giữa dòng, KHÔNG dừng lại ở giữa câu hay ở dấu chấm phẩy (;).
+   Không thêm dấu chấm ở cuối nếu dòng gốc không có, không đổi dấu nháy, không sửa chính tả, không ghép hai dòng lại.
+
+
+
 
 E. KẾT THÚC SỚM.
    Mỗi lượt chỉ gọi đúng một công cụ. Không lặp lại một truy vấn đã dùng, không
